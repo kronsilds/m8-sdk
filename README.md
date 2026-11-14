@@ -391,9 +391,9 @@ Returns `null` when not connected or no view is active. It is the text of `descr
 
 It reads the cursor against its surroundings when that changes the meaning:
 
-- **FX values are explained** — `ARP37` on `C-4` → `"+3 and +7 semitones: C-4 D#4 G-4"`, `KIL04` → `"stops the note after 4 ticks"`, relative instrument commands show their sign.
-- **REP is followed down its FX lane.** With `VOL10` above, `REP05` reads `"repeats VOL from 10 (step 1), +05 per step → 15 on this step"`, and an empty cell below it reads `"REP still active: VOL reaches 1A on this step (+05 per step since step 3)"`. A new command, `REP00`, or an `RTO` limit in the same lane ends or caps it. `^^` (a REP carried over from the previous phrase) is recognised when it can be attributed to one lane.
-- **Relative commands are tracked.** Per the manual, a relative instrument command (`VOL`, `CUT`, `PIT`, `EA1`… — the ones the device help marks `(RELATIVE)`) keeps its change until a note is triggered with a `RET` or with an instrument number in the `I` column. `VOL02` twice reads `"VOL has moved by +04 in 2 steps since the instrument number on step 0; stays until a note with an instrument number (I) or a RET resets it"`, REP repeats are counted, and the `I` cell or `RET` that resets it lists what it wipes (`"resets the relative changes still in force (CUT +10, VOL +0B)"`). Only the current phrase is visible, so totals start at the phrase's own last reset.
+- **FX values are explained** — `ARP37` on `C-4` → `"+3 and +7 semitones: C-4 D#4 G-4"`, `KIL04` → `"stops the note after 4 ticks"`, relative instrument commands read as signed decimals (`CUTF0` → `"−16"`, and its value cell `"F0h (dec −16)"`).
+- **REP is followed down its FX lane.** REP does not type the command above it again: it shifts the value that command computed, on every row, by its own value counted in quarters (`REP01` = +0.25, `REP04` = +1, `REPFC` = −1). The value stops at `00` and `FF`, or at the `RTO` value (an absolute value, not a shift), and never wraps. With `DEL10` above, `REP04` reads `"shifts DEL by +1 per row: DEL is 11 (17) on this row; it stops at 00 and FF, without wrapping"`. Under a relative command the instrument's own value is not on the screen, so the trace gives the offset from it: with `CUT70` above, an empty cell under `REP04` reads `"REP still active (+1 per row since step 1): CUT is +114 from the instrument's own value on this row"`. A new command or `REP00` ends it. `^^` (a REP carried over from the previous phrase) is recognised when it can be attributed to one lane.
+- **Relative commands are tracked.** Per the manual, a relative instrument command (`VOL`, `CUT`, `PIT`, `EA1`… — the ones the device help marks `(RELATIVE)`) keeps its change until a note is triggered with a `RET` or with an instrument number in the `I` column. `VOL02` twice reads `"VOL has moved by +4 over 2 rows since the instrument number on step 0; stays until a note with an instrument number (I) or a RET resets it"`, a REP under it adds its own step on each row (`CUT70` then three rows of `REP04`: +115), and the `I` cell or `RET` that resets it lists what it wipes (`"resets the relative changes still in force (CUT +16, VOL +11)"`). Only the current phrase is visible, so totals start at the phrase's own last reset.
 - **Instrument-type commands say who offers them.** `FM3` → `"…; offered by FM Synth instruments"`.
 - **Scale View** names the scale the enabled notes spell (`"Scale: C D E F G A B — Major (Ionian)"`), says what the row under the cursor is (`"E — a major 3rd (+4 semitones above C) — is in the scale"`), reports detuning, and explains the KEY / TUNE / NAME rows.
 
@@ -651,8 +651,8 @@ Parts come in reading order; a kind can appear more than once.
 | `fxInfo` | `"(Kill: stops the playing instrument after XX ticks)"` |
 | `fxTarget` | on an FX value: `"for KIL (…)"` |
 | `meaning` | `"value 03: stops the note after 3 ticks"`, `"E is detuned by −0.50 st"` |
-| `fxLane` | `"REP still active: VOL reaches 09 on this step (+02 per step since step 1)"` |
-| `relative` | `"relative: VOL has moved by +0C over 2 steps since …"`, `"triggers the instrument again: resets …"` |
+| `fxLane` | `"REP still active (+0.5 per row since step 1): VOL is +6 from the instrument's own value on this row"` |
+| `relative` | `"relative: VOL has moved by +12 over 2 rows since …"`, `"triggers the instrument again: resets …"` |
 | `optionInfo` | what the selected option does |
 | `fieldInfo` | what the field is |
 | `fileInfo` | `"directory: [EDIT] opens it"` |

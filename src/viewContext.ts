@@ -31,7 +31,7 @@ import {
   describeFxValue,
   describeRelativeFx,
   describeRelativeReset,
-  formatFxValue,
+  formatSignedFxValue,
   isRelativeFx,
   relativeResetBy,
   type M8FxLaneTrace,
@@ -867,7 +867,7 @@ export function describeContextParts(ctx: M8SemanticContext): M8DescriptionPart[
   if (!ctx.activeField) return partsOf(['location', ctx.viewTitle ?? ctx.viewName])
 
   const { activeField: f, row } = ctx
-  const parts = partsOf(['field', `${f.label}: ${formatFieldValue(f)}`])
+  const parts = partsOf(['field', `${f.label}: ${fieldValueText(f, row)}`])
 
   // What the FX does here, read against its surroundings (value meaning, running REP…)
   const isFx = f.type === 'fxCommand' || f.type === 'fxValue'
@@ -904,6 +904,15 @@ export function describeContextParts(ctx: M8SemanticContext): M8DescriptionPart[
   }
 
   return parts
+}
+
+/** The field's value; the value of a relative FX command reads as the signed number it is ('F0h (dec −16)'). */
+function fieldValueText(f: M8ActiveField, row: M8ParsedRow | null | undefined): string {
+  if (f.type === 'fxValue' && !f.isEmpty && f.hexValue != null && row) {
+    const cmd = row.fields[f.key.replace('val', 'cmd')]
+    if (cmd && !cmd.isEmpty && isRelativeFx(cmd.rawValue)) return `${f.rawValue.toUpperCase()}h (dec ${formatSignedFxValue(f.hexValue)})`
+  }
+  return formatFieldValue(f)
 }
 
 /**
@@ -956,7 +965,8 @@ function describeFxCell(ctx: M8SemanticContext, f: M8ActiveField, row: M8ParsedR
   }
   if (!val || val.isEmpty || val.hexValue == null) return partsOf(['fxLane', laneText])
 
-  const shown = f.type === 'fxCommand' ? `value ${formatFxValue(name, val.hexValue)}: ` : ''
+  // A relative value's meaning is its signed reading already.
+  const shown = f.type === 'fxCommand' ? `value ${val.rawValue.toUpperCase()}: ` : ''
   const described = describeFxValue(name, val.hexValue, {
     note: row.fields.note?.isEmpty ? null : row.fields.note?.rawValue,
     inTable: ctx.viewName === 'table',

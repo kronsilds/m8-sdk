@@ -3,7 +3,12 @@
  *
  * Explains what an FX value does and follows FX "lanes" (FX1/FX2/FX3 columns)
  * down a phrase, so a REP command - or an empty cell sitting under one - can be
- * described in terms of the command it is repeating.
+ * described in terms of the command it shifts.
+ *
+ * REP does not type the command above it again: it shifts the value that command
+ * computed, on every row, by its own value counted in quarters (01 = +0.25,
+ * 04 = +1, FC = -1). The value stops at 00 and FF, or at the RTO value (absolute);
+ * it never wraps.
  *
  * Purely structural: works on already-parsed cells, no dependency on viewContext.
  */
@@ -33,7 +38,7 @@ export type FxLaneEvent =
   | 'replace'
   /** REP XX (XX>0) starts repeating. */
   | 'rep'
-  /** REP XX while another REP was already running (new increment). */
+  /** REP XX while another REP was already running (new step). */
   | 'repChange'
   /** REP 00 stops the repeat. */
   | 'repStop'
@@ -41,7 +46,7 @@ export type FxLaneEvent =
   | 'orphan'
   /** RTO sets the limit for the running REP. */
   | 'rto'
-  /** Empty cell while a REP is active: the repeated command fires again. */
+  /** Empty cell while a REP is active: the value is shifted once more. */
   | 'continue'
 
 export interface M8FxLaneTrace {
@@ -54,13 +59,25 @@ export interface M8FxLaneTrace {
   source: { cmd: string; value: number | null; step: number } | null
   /** True when a REP is running after this step. */
   active: boolean
-  /** Per-step increment of the running REP (0x01-0xFF, 0x80+ = negative). */
+  /** The running REP's step as typed (0x01-0x7F up, 0x80-0xFF down), in quarters: 04 = +1 per row. */
   increment: number | null
-  /** Value set with RTO, if any. */
+  /** Value set with RTO, if any: an absolute value, not a shift. */
   limit: number | null
-  /** Value the repeated command has at this step (null when unknown). */
+  /**
+   * Value of the command at this step while a REP runs, whole part (00-FF). Null for a
+   * relative command (the instrument's own value is not on this screen: see `offset`),
+   * and when unknown.
+   */
   value: number | null
-  /** True when `value` was clamped by the RTO limit. */
+  /**
+   * While a REP runs on a relative command: how far the parameter is from the instrument's
+   * own value (the command's signed value plus the REP's steps; 0.25 units). The stop at
+   * 00, FF or the RTO value is not applied, since the instrument's value is unknown here.
+   */
+  offset: number | null
+  /** Why the REP no longer moves `value`: it reached FF, 00 or the RTO value. */
+  held: 'max' | 'min' | 'limit' | null
+  /** True when `value` is held at the RTO value. */
   atLimit: boolean
   /** Step where the running REP began. */
   repStartStep: number | null
@@ -76,15 +93,25 @@ const times = (n: number): string => (n === 1 ? 'once' : n === 2 ? 'twice' : `${
 const signed8 = (n: number): number => (n > 0x7f ? n - 0x100 : n)
 const fmtSigned = (n: number): string => `${n > 0 ? '+' : n < 0 ? '−' : '±'}${Math.abs(n)}`
 
-/** Hex text of a value, with its signed reading when the command is relative and negative. */
+/** Signed decimal reading of a relative value: 70 -> '+112', F0 -> '−16', 00 -> '±0'. */
+export const formatSignedFxValue = (value: number): string => fmtSigned(signed8(value))
+
+/** Hex text of a value, with its signed decimal reading when the command is relative: '70 (+112)', 'F0 (−16)'. */
 export function formatFxValue(cmd: string, value: number): string {
-  if (isRelativeFx(cmd) && value > 0x7f) return `${hex2(value)} (${signed8(value)})`
+  if (isRelativeFx(cmd)) return `${hex2(value)} (${formatSignedFxValue(value)})`
   return hex2(value)
 }
 
-/** REP increment as shown to the user: +05, −03 (for FD). */
-function formatIncrement(inc: number): string {
-  return inc > 0x7f ? `−${hex2(0x100 - inc)}` : `+${hex2(inc)}`
+/** REP steps count in quarters. */
+const QUARTERS = 4
+const MAX_QUARTERS = 0xff * QUARTERS
+
+/** A REP value in quarters: 00-7F up, 80-FF down. */
+export const repStepQuarters = (step: number): number => signed8(step)
+
+/** A REP value as the decimal step it is: 01 -> '+0.25', 04 -> '+1', FC -> '−1'. */
+export function formatRepStep(step: number): string {
+  return fmtSigned(repStepQuarters(step) / QUARTERS)
 }
 
 //  notes (for ARP) 
@@ -256,32 +283,52 @@ export function describeFxValue(cmd: string, value: number, ctx: FxValueContext 
 
 //  FX lane tracing (REP / RTO) 
 
-function advance(running: number, inc: number, limit: number | null): { value: number; atLimit: boolean } {
-  let next = (running + inc) & 0xff
+type Held = M8FxLaneTrace['held']
+
+/**
+ * Moves a value (in quarters) by one REP step. An absolute value stops at 00, FF and the
+ * RTO value and never wraps; a relative offset just adds up (its stops depend on the
+ * instrument's own value).
+ */
+function advance(q: number, relative: boolean, delta: number, limit: number | null): { q: number; held: Held } {
+  if (relative) return { q: q + delta, held: null }
+  let next = q + delta
+  let held: Held = null
   if (limit != null) {
-    const rising = inc < 0x80
-    // Past the limit, or wrapped around 8 bits on the way there → hold at the limit.
-    if (rising ? next < running || next > limit : next > running || next < limit) next = limit
+    const bound = limit * QUARTERS
+    if ((delta > 0 && next >= bound && q <= bound) || (delta < 0 && next <= bound && q >= bound)) {
+      next = bound
+      held = 'limit'
+    }
   }
-  return { value: next, atLimit: limit != null && next === limit }
+  if (next >= MAX_QUARTERS && delta > 0) {
+    next = MAX_QUARTERS
+    held = 'max'
+  } else if (next <= 0 && delta < 0) {
+    next = 0
+    held = 'min'
+  }
+  return { q: next, held }
 }
 
 /**
  * Walks FX lane `lane` (1-3) from step 0 to `step` and reports what is in effect
  * there. `rows` must hold every step of the phrase, index = step.
  *
- * Model (manual: "Repeat"): REP XX repeats the lane's last command with its value
- * bumped by XX on each step, keeps going through empty cells, and stops on a new
- * command or REP00. RTO XX in the same lane sets the value REP stops at.
+ * Model: REP XX shifts the value the lane's last command computed by XX quarters on
+ * each row (its own row included), keeps going through empty cells, and stops on a
+ * new command or REP00. RTO XX in the same lane sets the absolute value it stops at.
  * `carriedIn` says a REP from a previous phrase is running (the '^^' marker).
  */
 export function analyzeFxLane(rows: FxStepRow[], lane: number, step: number, carriedIn = false): M8FxLaneTrace {
   let source: M8FxLaneTrace['source'] = null
-  let running: number | null = null
+  let relative = false
+  // Quarters: the command's value, or a relative command's signed offset.
+  let level: number | null = null
   let inc: number | null = null
   let limit: number | null = null
   let active = carriedIn
-  let atLimit = false
+  let held: Held = null
   let repStart: number | null = null
   let event: FxLaneEvent = 'none'
 
@@ -300,7 +347,7 @@ export function analyzeFxLane(rows: FxStepRow[], lane: number, step: number, car
           event = 'repStop'
           active = false
           inc = null
-          atLimit = false
+          held = null
         } else if (!source && !carriedIn) {
           event = 'orphan'
         } else {
@@ -308,7 +355,7 @@ export function analyzeFxLane(rows: FxStepRow[], lane: number, step: number, car
           if (!active) repStart = i
           active = true
           inc = val
-          if (running != null) ({ value: running, atLimit } = advance(running, inc, limit))
+          if (level != null) ({ q: level, held } = advance(level, relative, repStepQuarters(inc), limit))
         }
       } else if (cmd === 'RTO') {
         event = 'rto'
@@ -316,19 +363,21 @@ export function analyzeFxLane(rows: FxStepRow[], lane: number, step: number, car
       } else {
         event = active ? 'replace' : 'set'
         source = { cmd, value: val, step: i }
-        running = val
+        relative = isRelativeFx(cmd)
+        level = val == null ? null : (relative ? signed8(val) : val) * QUARTERS
         active = false
         inc = null
         limit = null
-        atLimit = false
+        held = null
         repStart = null
       }
     } else if (active) {
       event = 'continue'
-      if (running != null && inc != null) ({ value: running, atLimit } = advance(running, inc, limit))
+      if (level != null && inc != null) ({ q: level, held } = advance(level, relative, repStepQuarters(inc), limit))
     }
   }
 
+  const running = active && level != null
   return {
     lane,
     step,
@@ -337,8 +386,10 @@ export function analyzeFxLane(rows: FxStepRow[], lane: number, step: number, car
     active,
     increment: inc,
     limit,
-    value: active ? running : null,
-    atLimit,
+    value: running && !relative && level != null ? Math.floor(level / QUARTERS) : null,
+    offset: running && relative && level != null ? level / QUARTERS : null,
+    held: active ? held : null,
+    atLimit: active && held === 'limit',
     repStartStep: repStart,
     carried: active && !source,
   }
@@ -350,28 +401,34 @@ export function analyzeFxLane(rows: FxStepRow[], lane: number, step: number, car
  */
 export function describeFxLane(t: M8FxLaneTrace): string | null {
   const src = t.source
-  const val = (v: number | null) => (v == null ? '??' : src ? formatFxValue(src.cmd, v) : hex2(v))
-  const inc = t.increment != null ? formatIncrement(t.increment) : ''
-  const at = t.atLimit && t.limit != null ? `, held at the RTO limit ${hex2(t.limit)}` : ''
+  const inc = t.increment != null ? formatRepStep(t.increment) : ''
+  const stop = t.limit != null ? `, or at the RTO value ${hex2(t.limit)} (${t.limit})` : ''
+  // Where the value stands on this row.
+  const now = (): string => {
+    if (t.offset != null) return `${src?.cmd} is ${fmtSigned(t.offset)} from the instrument's own value on this row`
+    if (t.value == null) return `${src?.cmd} has no value to shift`
+    const held = t.held === 'limit' ? ', held at the RTO value' : t.held === 'max' ? ', it cannot go above FF' : t.held === 'min' ? ', it cannot go below 00' : ''
+    return `${src?.cmd} is ${hex2(t.value)} (${t.value}) on this row${held}`
+  }
 
   switch (t.event) {
     case 'rep':
     case 'repChange': {
-      if (t.carried) return `REP ${inc} per step continues the repeat from the previous phrase`
-      const verb = t.event === 'rep' ? 'repeats' : 'now repeats'
-      return `${verb} ${src?.cmd} from ${val(src?.value ?? null)} (step ${src?.step.toString(16).toUpperCase()}), ${inc} per step → ${val(t.value)} on this step${at}`
+      if (t.carried) return `REP ${inc} per row continues the shift from the previous phrase`
+      const verb = t.event === 'rep' ? 'shifts' : 'now shifts'
+      return `${verb} ${src?.cmd} by ${inc} per row: ${now()}; it stops at 00 and FF${stop}, without wrapping`
     }
     case 'continue':
       if (t.carried) return 'REP from a previous phrase is still active in this lane (^^)'
-      return `REP still active: ${src?.cmd} reaches ${val(t.value)} on this step (${inc} per step since step ${t.repStartStep?.toString(16).toUpperCase()})${at}`
+      return `REP still active (${inc} per row since step ${t.repStartStep?.toString(16).toUpperCase()}): ${now()}`
     case 'repStop':
-      return src ? `REP00 stops the repeat of ${src.cmd}` : 'REP00 stops the repeat'
+      return src ? `REP00 stops the shifting of ${src.cmd}` : 'REP00 stops the shifting'
     case 'orphan':
-      return 'REP has no earlier command in this lane of the phrase to repeat'
+      return 'REP has no earlier command in this lane of the phrase to shift'
     case 'rto':
-      return t.active && t.limit != null ? `sets the value the running REP stops at (${hex2(t.limit)})` : 'sets the stop value for a REP'
+      return t.limit != null ? `sets the value a REP stops at: ${hex2(t.limit)} (${t.limit}), an absolute value, not a shift` : 'sets the value a REP stops at'
     case 'replace':
-      return src ? `replaces the running REP (${src.cmd} is no longer repeated)` : null
+      return src ? `replaces the running REP (${src.cmd} is no longer shifted)` : null
     default:
       return null
   }
@@ -385,15 +442,15 @@ export function describeFxLane(t: M8FxLaneTrace): string | null {
  */
 export interface M8RelativeFxState {
   cmd: string
-  /** Net change applied to the parameter (signed; the device clamps to the parameter's range). */
+  /** Net change applied to the parameter (signed, in 0.25 units when a REP is involved; the device stops at the parameter's range). */
   total: number
-  /** Times the command was applied (REP-driven repeats included). */
+  /** Rows that moved the parameter (the rows of a running REP included). */
   count: number
   /** Step of the last trigger that reset it, or null when none happened in this phrase. */
   resetStep: number | null
   /** What reset it: a row with an instrument number in the I column, or a RET command. */
   resetBy: 'instrument' | 'ret' | null
-  /** True when some of the applications came from a running REP. */
+  /** True when some of the change came from a running REP. */
   viaRep: boolean
 }
 
@@ -418,7 +475,8 @@ export function relativeResetBy(row: FxStepRow): M8RelativeFxState['resetBy'] {
  * value (01-7F) or subtracts it (80-FF) from the instrument's parameter, and the change
  * stays until a note is triggered with a RET command or with an instrument number in
  * the I column, which puts every parameter back to the instrument's assigned value.
- * A row that triggers resets first, then applies its own commands. State from a
+ * A row that triggers resets first, then applies its own commands. A REP under a
+ * relative command adds its own step (in quarters) on each row. State from a
  * previous phrase isn't visible, so totals only cover this phrase.
  */
 export function analyzeRelativeFx(
@@ -446,9 +504,9 @@ export function analyzeRelativeFx(
 
       let applied: number | null = null
       let viaRep = false
-      if (trace.event === 'set' || trace.event === 'replace') applied = src.value
-      else if (trace.event === 'rep' || trace.event === 'repChange' || trace.event === 'continue') {
-        applied = trace.value
+      if (trace.event === 'set' || trace.event === 'replace') applied = src.value == null ? null : signed8(src.value)
+      else if ((trace.event === 'rep' || trace.event === 'repChange' || trace.event === 'continue') && trace.increment != null && src.value != null) {
+        applied = repStepQuarters(trace.increment) / QUARTERS
         viaRep = true
       }
       if (applied == null) continue
@@ -458,7 +516,7 @@ export function analyzeRelativeFx(
         st = { cmd: src.cmd, total: 0, count: 0, resetStep, resetBy, viaRep: false }
         states[src.cmd] = st
       }
-      st.total += signed8(applied)
+      st.total += applied
       st.count += 1
       st.viaRep ||= viaRep
     }
@@ -466,8 +524,8 @@ export function analyzeRelativeFx(
   return states
 }
 
-/** "+0A", "−1F" — the net change of a relative command, in hex like the values on screen. */
-const fmtOffset = (n: number): string => (n === 0 ? '±00' : `${n > 0 ? '+' : '−'}${hex2(Math.abs(n))}`)
+/** "+10", "−31", "+1.25": the net change of a relative command, in signed decimal. */
+const fmtOffset = (n: number): string => fmtSigned(n)
 
 /** Where the accumulation started, for messages. */
 function sinceText(s: M8RelativeFxState): string {
@@ -481,9 +539,9 @@ const RESET_HINT = 'stays until a note with an instrument number (I) or a RET re
 /** Sentence about a relative command's accumulated effect, for the cell that applies it. */
 export function describeRelativeFx(s: M8RelativeFxState | null | undefined): string {
   if (!s || s.count <= 1) return `relative: ${RESET_HINT}`
-  const rep = s.viaRep ? ', including REP repeats' : ''
+  const rep = s.viaRep ? ', REP steps included' : ''
   const moved = s.total === 0 ? `has had no net effect` : `has moved by ${fmtOffset(s.total)}`
-  return `relative: ${s.cmd} ${moved} over ${s.count} steps since ${sinceText(s)}${rep}; ${RESET_HINT}`
+  return `relative: ${s.cmd} ${moved} over ${s.count} rows since ${sinceText(s)}${rep}; ${RESET_HINT}`
 }
 
 /**
