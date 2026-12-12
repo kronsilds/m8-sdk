@@ -1,6 +1,6 @@
 {
   "name": "@yam8d/m8-sdk",
-  "version": "0.5.7",
+  "version": "0.6.0",
   "description": "Client SDK for apps that read and drive a Dirtywave M8, inside a yam8d External Apps iframe or standalone over Web Serial, WebUSB or Web MIDI.",
   "type": "module",
   "main": "./dist/index.js",
@@ -10,17 +10,50 @@
     ".": {
       "types": "./types/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./engine/data/*.json": "./src/engine/data/*.json",
+    "./engine/host/*": {
+      "types": "./types/engine/host/*.d.ts",
+      "import": "./dist/engine/host/*.js"
+    },
+    "./engine/*": {
+      "types": "./types/engine/*.d.ts",
+      "import": "./dist/engine/*.js"
+    },
+    "./client": {
+      "types": "./types/client.d.ts",
+      "import": "./dist/client.js"
+    },
+    "./types": {
+      "types": "./types/types.d.ts"
+    },
+    "./viewContext": {
+      "types": "./types/viewContext.d.ts",
+      "import": "./dist/viewContext.js"
+    },
+    "./fxInsight": {
+      "types": "./types/fxInsight.d.ts",
+      "import": "./dist/fxInsight.js"
+    },
+    "./theme": {
+      "types": "./types/theme.d.ts",
+      "import": "./dist/theme.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "types",
+    "src/engine/data/*.json",
     "README.md"
   ],
   "scripts": {
     "build": "vite build && npm run build:types",
     "build:types": "node -e \"require('node:fs').rmSync('types', { recursive: true, force: true })\" && tsc -p tsconfig.types.json",
     "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true }); require('node:fs').rmSync('types', { recursive: true, force: true })\"",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "bun test tests",
+    "lint": "biome lint",
     "prepack": "npm run build"
   },
   "keywords": [
@@ -37,7 +70,12 @@
     "post-me": "^0.4.5"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@types/node": "^25.9.9",
+    "@types/w3c-web-serial": "^1.0.8",
+    "@types/w3c-web-usb": "^1.0.14",
+    "bun-types": "1.4.2",
     "typescript": "~5.9.3",
-    "vite": "^8.0.1"
+    "vite": "^8.3.4"
   }
 }

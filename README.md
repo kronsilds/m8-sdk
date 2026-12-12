@@ -45,10 +45,11 @@ Client SDK for apps that read and drive a Dirtywave M8 tracker. Inside a [yam8d]
 npm install @yam8d/m8-sdk
 ```
 
-For local development before publishing:
+For local development against an unpublished checkout, build it and install the folder:
 
 ```bash
-npm install ../yam8d/packages/m8-sdk
+bun install && bun run build   # in this repository
+npm install ../m8-sdk         # in the app (or `bun link`)
 ```
 
 > Inside yam8d the app uses yam8d's connection to the M8. Opened in its own tab, it runs in [standalone mode](#standalone-mode) and connects to the M8 itself.
@@ -129,6 +130,7 @@ m8.onConnectionChange((connected) => updateUi(connected))
 - Only one page can hold the M8's serial port. Disconnect it in yam8d (or close that tab) before connecting from another page, and call `disconnectDevice()` to hand it back.
 - `getDevice()` gives standalone apps the raw protocol events (`text`, `rect`, `wave`, `key`, `system`) and device commands (`sendKeys`, `resetScreen`, `sendNoteOn`, `sendNoteOff`, `sendProgramChange`), e.g. to draw the screen themselves.
 - `getDeviceSupport()` tells which of the three browser APIs are available (Chromium browsers have all three; Firefox and Safari have none).
+- The package also has deep imports, one per source module, for hosts such as yam8d that run the engine themselves: `@yam8d/m8-sdk/engine/<module>` (`connection`, `engine`, `keys`, `protocol`, `store`, `cursorMap`, `viewGraph`, `host/fileBrowserSearch`, ...), `@yam8d/m8-sdk/client`, `/types`, `/viewContext`, `/fxInsight`, `/theme`, and the bundled view data as `@yam8d/m8-sdk/engine/data/m8Graph.generated.json` and `viewlist.json`. The root export stays the supported API; deep imports may change between minor versions.
 - The engine is exported too, for apps that want to drive the device below the client:
   - `createM8Connection` (open a device bus) and `createM8Engine` (the engine yam8d and standalone clients run on a bus);
   - `M8KeyMask` (the bit of each key in a key mask) and `pressKeys({ left, up, shift, ... })`, which builds a mask from booleans;
@@ -803,3 +805,18 @@ Grid views are read by column position (`src/m8-view-context.json`). Parameter v
 - **Font mode** — All column offsets assume font mode 0 (Headless: 8×10 px cells; Model:02: 12×14 px cells). Font modes 1 (bold) and 2 (large) may shift positions.
 - **Schema file** — View and column definitions live in `src/m8-view-context.json` and are bundled into `dist/index.js` at build time.
 - **Modes** — Inside a yam8d iframe named `yam8d-external-app` the client waits for yam8d's `post-me` handshake; in a top-level tab it runs the engine in the page and connects to the M8 itself (see [Standalone mode](#standalone-mode)). In an unnamed iframe it goes standalone after `handshakeTimeoutMs`.
+
+
+---
+
+## Development
+
+```bash
+bun install
+bun run build       # dist/ (one file per module) and types/
+bun run test        # bun test tests
+bun run typecheck
+bun run lint
+```
+
+Publish by hand with `npm publish` from this folder (`prepack` builds). The yam8d host app consumes this package from npm like every other app.
